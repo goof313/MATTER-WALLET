@@ -1,0 +1,25 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy, rustfmt }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --release
+      - name: the wallet must refuse to listen off loopback
+        run: |
+          cargo build --release
+          ./target/release/matter-wallet new --dir /tmp/ci-wallet
+          if ./target/release/matter-wallet serve --dir /tmp/ci-wallet --listen 0.0.0.0:30335; then
+            echo "it accepted a non-loopback address"; exit 1
+          fi
+          echo "refused, as it should"
