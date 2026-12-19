@@ -1,0 +1,97 @@
+name: release
+
+# Tag a version to publish, or start it by hand from the Actions tab.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, e.g. v0.1.0"
+        required: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            name: matter-wallet-linux-x86_64
+            bin: matter-wallet
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: matter-wallet-windows-x86_64
+            bin: matter-wallet.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            name: matter-wallet-macos-apple-silicon
+            bin: matter-wallet
+          - os: macos-13
+            target: x86_64-apple-darwin
+            name: matter-wallet-macos-intel
+            bin: matter-wallet
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --target ${{ matrix.target }}
+
+      # It must start, serve its own window, and stop. A wallet that does not
+      # open is worse than no release at all.
+      - name: it runs
+        shell: bash
+        run: |
+          BIN=target/${{ matrix.target }}/release/${{ matrix.bin }}
+          "$BIN" --help
+          "$BIN" --dir "$RUNNER_TEMP/w" --port 30399 --no-open &
+          PID=$!
+          sleep 4
+          curl -sf http://127.0.0.1:30399/v1/app | grep -q '"stage":"setup"'
+          curl -sf http://127.0.0.1:30399/ | grep -q "Matter Wallet"
+          kill $PID
+
+      - name: package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/${{ matrix.bin }} dist/
+          cp README.md dist/
+          cd dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a ../${{ matrix.name }}.zip ./*
+          else
+            tar czf ../${{ matrix.name }}.tar.gz ./*
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            matter-wallet-*.tar.gz
+            matter-wallet-*.zip
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: checksums
+        run: cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          name: Matter Wallet ${{ github.event.inputs.version || github.ref_name }}
+          files: out/*
+          body: |
+            Download the file for your computer, unpack it, and run `matter-wallet`.
+            It opens your browser and takes it from there: name the wallet, choose a
+            password, then make a new wallet or import one from its 24 words.
+
+            Check what you downloaded against `SHA256SUMS.txt` before running it.
+
+            Matter Network is unlaunched software. There is no token and nothing to buy.

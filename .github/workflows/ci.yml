@@ -15,11 +15,19 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --release
-      - name: the wallet must refuse to listen off loopback
+      - name: it starts, serves its window, and asks to be set up
         run: |
           cargo build --release
-          ./target/release/matter-wallet new --dir /tmp/ci-wallet
-          if ./target/release/matter-wallet serve --dir /tmp/ci-wallet --listen 0.0.0.0:30335; then
-            echo "it accepted a non-loopback address"; exit 1
-          fi
-          echo "refused, as it should"
+          ./target/release/matter-wallet --dir /tmp/ci-wallet --port 30398 --no-open &
+          PID=$!
+          sleep 4
+          curl -sf http://127.0.0.1:30398/v1/app | grep -q '"stage":"setup"'
+          curl -sf http://127.0.0.1:30398/ | grep -q "Matter Wallet"
+          # A web page must not be able to reach anything but the two it may.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://lifecompute.ai' \
+            -X POST -H 'content-type: application/json' -d '{"password":"x"}' \
+            http://127.0.0.1:30398/v1/unlock)" = "403"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://lifecompute.ai' \
+            http://127.0.0.1:30398/v1/hello)" = "200"
+          kill $PID
+          echo "it runs, and a page can only ask"

@@ -78,6 +78,17 @@
   .pulse { width:9px; height:9px; border-radius:50%; background:var(--accent); display:inline-block;
            box-shadow:0 0 0 4px rgba(70,224,198,.22); animation:p 1.8s ease-in-out infinite; }
   @keyframes p { 0%,100%{opacity:1} 50%{opacity:.35} }
+
+  .sub { color:var(--ink-2); font-size:1.02rem; margin:14px 0 0; max-width:52ch; }
+  .warn { color:var(--amber); font-size:.9rem; margin:14px 0 0; }
+  .btn.small { padding:7px 15px; font-size:.82rem; }
+  .hright { display:inline-flex; gap:10px; align-items:center; }
+  ol.words { list-style:none; counter-reset:w; margin:22px 0 0; padding:0;
+             display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px;
+             background:var(--line); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  ol.words li { counter-increment:w; background:var(--panel); padding:11px 15px;
+                font-family:var(--mono); font-size:.86rem; }
+  ol.words li::before { content:counter(w) ". "; color:var(--ink-3); font-size:.74rem; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -86,9 +97,61 @@
 
   <header>
     <span class="brand"><i></i>Matter Wallet</span>
-    <span class="chip" id="mode">On this machine</span>
+    <span class="hright"><span class="chip" id="mode">On this machine</span><button class="btn small" id="lock" hidden>Lock</button></span>
   </header>
 
+
+  <section class="panel" id="setup" hidden>
+    <p class="eyebrow">First time here</p>
+    <h1>Make a wallet.</h1>
+    <p class="sub">Everything stays on this computer. There is no account anywhere, nothing to sign up
+      for, and nobody to ask.</p>
+    <label for="su-name">A name for this wallet</label>
+    <input id="su-name" placeholder="Goof" autocomplete="off" spellcheck="false">
+    <label for="su-pass">Password</label>
+    <input id="su-pass" type="password" placeholder="at least 10 characters" autocomplete="new-password">
+    <label for="su-pass2">Password again</label>
+    <input id="su-pass2" type="password" autocomplete="new-password">
+    <p class="warn" id="su-err" hidden></p>
+    <div class="actions">
+      <button class="btn go" id="su-create">Create a new wallet</button>
+      <button class="btn" id="su-import-toggle">I already have one</button>
+    </div>
+    <div id="su-import" hidden>
+      <label for="su-phrase">Your 24 recovery words</label>
+      <input id="su-phrase" placeholder="word word word…" autocomplete="off" spellcheck="false">
+      <div class="actions">
+        <button class="btn solid" id="su-do-import">Import this wallet</button>
+      </div>
+    </div>
+    <p class="cap">The password encrypts the key on this disk. It is not sent anywhere and cannot be
+      reset — if you forget it, the 24 words are the only way back in.</p>
+  </section>
+
+  <section class="panel live" id="words" hidden>
+    <p class="eyebrow">Write these down</p>
+    <h1>Your 24 words.</h1>
+    <p class="sub">This is the only time they are shown. Anyone who has them has your coins, and
+      without them a forgotten password means a lost wallet. Paper beats a screenshot.</p>
+    <ol class="words" id="wordlist"></ol>
+    <div class="actions">
+      <button class="btn go" id="w-done">I have written them down</button>
+    </div>
+  </section>
+
+  <section class="panel" id="unlock" hidden>
+    <p class="eyebrow">Locked</p>
+    <h1 id="un-who">Welcome back.</h1>
+    <p class="sub" id="un-addr"></p>
+    <label for="un-pass">Password</label>
+    <input id="un-pass" type="password" autocomplete="current-password">
+    <p class="warn" id="un-err" hidden></p>
+    <div class="actions">
+      <button class="btn go" id="un-go">Unlock</button>
+    </div>
+  </section>
+
+  <div id="open" hidden>
   <section class="panel">
     <p class="eyebrow">Balance</p>
     <div class="bal" id="balance">—<small>MATTER</small></div>
@@ -138,6 +201,7 @@
     <p class="eyebrow">Recently signed</p>
     <ul class="log" id="log"><li class="none" id="nolog">Nothing yet.</li></ul>
   </section>
+  </div>
 
   <p class="cap">Your 24 words are the wallet. They are not on this page, not in your browser, and never
     sent anywhere. This window only asks the program holding them to act.</p>

@@ -12,6 +12,11 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The key is encrypted at rest with a key derived from the password. Argon2id
+# because a wallet password is the only thing between a stolen laptop and the
+# coins, and it has to be slow to guess.
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
 
 [profile.release]
 opt-level = 3

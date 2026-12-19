@@ -1,21 +1,19 @@
-//! The local wallet service, and the window it serves.
+//! The wallet's local service: the window it serves, and the little the
+//! outside world may ask of it.
 //!
 //! The design in one line: **the page may ask, the person decides, the key
 //! never leaves.**
 //!
-//! A web page cannot be trusted with a key, and it does not need to be. The
-//! dashboard on the website can reach this service — it runs on this machine,
-//! on loopback — and it can learn the address and ask for a signature. It can
-//! never read the key, and it can never obtain a signature on its own: every
-//! request becomes a question in the wallet's own window, which only the person
-//! sitting there can answer.
+//! Two kinds of endpoint live here and they are not treated alike.
 //!
-//! That is the whole security model, and it is deliberately boring. No pairing
-//! secret to leak, no session token to steal, no approval that can be clicked
-//! by script: the Approve button lives on a page this program serves itself, so
-//! the page doing the asking cannot reach it. If someone takes over the
-//! dashboard, the worst they can do is make the wallet ask a question that gets
-//! answered no. With nobody there to answer, nothing is signed.
+//! The *window's* endpoints — setting up, unlocking, approving — are served to
+//! the wallet's own page and to nothing else. A request carrying any other
+//! site's origin is refused outright, so a page on the web cannot try passwords
+//! against your wallet or press your Approve button.
+//!
+//! The *asking* endpoints — who are you, and will you sign this — are the only
+//! two a site may reach, and the second of them does nothing at all until a
+//! person answers the question it raises.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,17 +27,20 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use matter_core::codec::Canonical;
 use matter_core::hash::hex;
-use matter_core::keys::{Address, SecretKey};
+use matter_core::keys::Address;
 use matter_core::{params, Tx, TxBody, TxKind};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
-/// Only pages from these origins may ask. A browser enforces this, which is
-/// worth something against a stray page and nothing against a determined
-/// program on the same machine — which is why approval, not origin, is what
-/// actually protects the key.
+use crate::app::{App, Stage};
+use crate::vault;
+
+/// The only sites whose pages may ask this wallet anything.
 const ALLOWED_ORIGINS: &[&str] = &["https://lifecompute.ai", "http://localhost:8080", "http://127.0.0.1:8080"];
+
+/// The only two paths a site may reach. Everything else is the window's.
+const PUBLIC_PATHS: &[&str] = &["/v1/hello", "/v1/sign-transfer"];
 
 /// How long a request waits for an answer before it is refused. A question
 /// nobody came to answer is a no.
@@ -48,7 +49,6 @@ const APPROVAL_TIMEOUT: Duration = Duration::from_secs(180);
 const UI_HTML: &str = include_str!("../ui/wallet.html");
 const UI_JS: &str = include_str!("../ui/wallet.js");
 
-/// A transfer waiting on a decision.
 struct Pending {
     id: u64,
     to: Address,
@@ -60,16 +60,14 @@ struct Pending {
     decide: oneshot::Sender<bool>,
 }
 
-struct Inner {
-    sk: SecretKey,
-    address: Address,
-    /// One at a time, so the person is never answering two questions at once
-    /// and cannot lose track of which is which.
+pub struct Service {
+    app: Arc<App>,
+    /// One at a time, so the person is never answering two questions at once.
     pending: Mutex<Option<Pending>>,
     next_id: AtomicU64,
 }
 
-type W = Arc<Inner>;
+type S = Arc<Service>;
 
 struct Err_(StatusCode, String);
 
@@ -87,6 +85,10 @@ fn refused(m: impl Into<String>) -> Err_ {
     Err_(StatusCode::FORBIDDEN, m.into())
 }
 
+fn locked() -> Err_ {
+    Err_(StatusCode::FORBIDDEN, "the wallet is locked".into())
+}
+
 type R = Result<Json<Value>, Err_>;
 
 // ---------------------------------------------------------------- the window
@@ -99,30 +101,114 @@ async fn ui_js() -> Response {
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], UI_JS).into_response()
 }
 
-// ---------------------------------------------------------------- the api
-
-/// What a page may know: the address, and nothing else.
-async fn hello(State(w): State<W>) -> R {
+/// Everything the window needs to draw itself.
+async fn app_state(State(s): State<S>) -> R {
+    let stage = s.app.stage().await;
+    let pending = s.pending.lock().await;
+    let (name, addr, which) = match &stage {
+        Stage::Setup => (String::new(), String::new(), "setup"),
+        Stage::Locked { username, address } => (username.clone(), address.clone(), "locked"),
+        Stage::Open { username, address } => (username.clone(), address.clone(), "open"),
+    };
     Ok(Json(json!({
-        "agent": concat!("matter-wallet/", env!("CARGO_PKG_VERSION")),
-        "address": w.address.to_string(),
-        "signs": ["transfer"],
-    })))
-}
-
-/// What the wallet's own window shows. Balances are not here: the window asks a
-/// node for those directly, so this program never speaks to the network.
-async fn state(State(w): State<W>) -> R {
-    let p = w.pending.lock().await;
-    Ok(Json(json!({
-        "address": w.address.to_string(),
-        "pending": p.as_ref().map(|p| json!({
+        "stage": which,
+        "username": name,
+        "address": addr,
+        "words": if which == "open" { s.app.words_to_write_down().await } else { None },
+        "pending": pending.as_ref().map(|p| json!({
             "id": p.id.to_string(),
             "amount": p.amount,
             "to": p.to.to_string(),
             "fee": p.fee,
             "origin": p.origin,
         })),
+    })))
+}
+
+#[derive(Deserialize)]
+struct NewWallet {
+    username: String,
+    password: String,
+    #[serde(default)]
+    phrase: String,
+}
+
+async fn create(State(s): State<S>, Json(r): Json<NewWallet>) -> R {
+    if r.username.trim().is_empty() {
+        return Err(bad("choose a name for this wallet"));
+    }
+    let words = s.app.create(r.username.trim(), &r.password).await.map_err(|e| bad(e.to_string()))?;
+    Ok(Json(json!({ "words": words })))
+}
+
+async fn import(State(s): State<S>, Json(r): Json<NewWallet>) -> R {
+    if r.username.trim().is_empty() {
+        return Err(bad("choose a name for this wallet"));
+    }
+    // The password is checked before the phrase, so somebody pasting 24 words
+    // is not told to start over because of the password.
+    vault::check_password(&r.password).map_err(|e| bad(e.to_string()))?;
+    let address = s.app.import(r.username.trim(), &r.password, &r.phrase).await.map_err(|e| bad(e.to_string()))?;
+    Ok(Json(json!({ "address": address })))
+}
+
+async fn written_down(State(s): State<S>) -> R {
+    s.app.forget_words().await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Password {
+    password: String,
+}
+
+async fn unlock(State(s): State<S>, Json(p): Json<Password>) -> R {
+    // A wrong password costs a full Argon2 derivation, which is the point: it
+    // makes guessing expensive even from the machine itself.
+    s.app.unlock(&p.password).await.map_err(|e| refused(e.to_string()))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn lock(State(s): State<S>) -> R {
+    s.app.lock().await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    id: String,
+    approve: bool,
+}
+
+/// The window answering a request. Window-only, so a site cannot answer for you.
+async fn decide(State(s): State<S>, Json(d): Json<Decision>) -> R {
+    s.app.touch().await;
+    let mut slot = s.pending.lock().await;
+    let Some(p) = slot.as_ref() else {
+        return Err(bad("there is nothing waiting"));
+    };
+    if p.id.to_string() != d.id {
+        return Err(bad("that is not the request this wallet is asking about"));
+    }
+    let p = slot.take().expect("just checked");
+    let _ = p.decide.send(d.approve);
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------- the asking
+
+async fn hello(State(s): State<S>) -> R {
+    let stage = s.app.stage().await;
+    let (address, open) = match stage {
+        Stage::Open { address, .. } => (address, true),
+        Stage::Locked { address, .. } => (address, false),
+        Stage::Setup => (String::new(), false),
+    };
+    Ok(Json(json!({
+        "agent": concat!("matter-wallet/", env!("CARGO_PKG_VERSION")),
+        "address": address,
+        "unlocked": open,
+        "signs": ["transfer"],
     })))
 }
 
@@ -136,117 +222,78 @@ struct TransferReq {
     fee: u64,
 }
 
-/// Ask for a transfer to be signed. Returns only once the person has answered.
-async fn sign_transfer(State(w): State<W>, headers: axum::http::HeaderMap, Json(req): Json<TransferReq>) -> R {
+async fn sign_transfer(State(s): State<S>, headers: axum::http::HeaderMap, Json(req): Json<TransferReq>) -> R {
+    if s.app.key().await.is_none() {
+        return Err(locked());
+    }
     let to = Address::parse(&req.to).map_err(|_| bad("the recipient is not a matter1 address"))?;
     let quanta = req
         .amount
         .checked_mul(params::QUANTA_PER_MATTER)
         .ok_or_else(|| bad("that amount is larger than every coin that will ever exist"))?;
-    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("a local program").to_string();
+    let origin =
+        headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("this wallet's window").to_string();
 
     let (tx_decide, rx_decide) = oneshot::channel();
-    let id = w.next_id.fetch_add(1, Ordering::Relaxed);
+    let id = s.next_id.fetch_add(1, Ordering::Relaxed);
     {
-        let mut slot = w.pending.lock().await;
+        let mut slot = s.pending.lock().await;
         if slot.is_some() {
             return Err(refused("the wallet is already asking about another transfer"));
         }
-        *slot = Some(Pending { id, to, amount: req.amount, fee: req.fee, origin: origin.clone(), decide: tx_decide });
+        *slot = Some(Pending { id, to, amount: req.amount, fee: req.fee, origin, decide: tx_decide });
     }
-    println!("\n─── a page is asking this wallet to sign ───");
-    println!("  Send {} MATTER", req.amount);
-    println!("  to    {to}");
-    println!("  asked by {origin}");
-    println!("  Answer in the wallet window, or type  yes  here.");
 
-    // Either the window or this terminal can answer; the first one wins, and
-    // silence is a refusal.
     let approved = tokio::select! {
         r = rx_decide => r.unwrap_or(false),
-        yes = ask_terminal() => yes,
-        _ = tokio::time::sleep(APPROVAL_TIMEOUT) => {
-            println!("  no answer in time — refused.");
-            false
-        }
+        _ = tokio::time::sleep(APPROVAL_TIMEOUT) => false,
     };
-    w.pending.lock().await.take();
+    s.pending.lock().await.take();
 
     if !approved {
-        println!("  refused.\n");
         return Err(refused("you refused that at the wallet"));
     }
+    // Fetched again rather than held: if the wallet locked while the question
+    // was on screen, nothing is signed.
+    let Some(sk) = s.app.key().await else { return Err(locked()) };
     let tx = Tx::sign(
-        TxBody { nonce: req.nonce, from: w.sk.public(), fee: req.fee, kind: TxKind::Transfer { to, amount: quanta } },
-        &w.sk,
+        TxBody { nonce: req.nonce, from: sk.public(), fee: req.fee, kind: TxKind::Transfer { to, amount: quanta } },
+        &sk,
     );
-    println!("  approved — signed {}\n", hex(&tx.id()));
     Ok(Json(json!({ "id": hex(&tx.id()), "hex": hex(&tx.encode()) })))
 }
 
-/// Read one line from the terminal, as an alternative to the window for anyone
-/// running the wallet without a browser.
+// ---------------------------------------------------------------- origins
+
+/// Decide what a request from elsewhere may touch.
 ///
-/// Only when there actually is a terminal. A read of standard input runs on a
-/// blocking thread that cannot be cancelled, and one left outstanding keeps the
-/// process from exiting — so when the wallet is run with its input closed, as a
-/// service or under a test, it does not start one at all.
-async fn ask_terminal() -> bool {
-    use std::io::IsTerminal;
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    if !std::io::stdin().is_terminal() {
-        return std::future::pending().await;
-    }
-    let mut line = String::new();
-    let mut r = BufReader::new(tokio::io::stdin());
-    match r.read_line(&mut line).await {
-        // End of input: nobody is there. Wait rather than answering for them,
-        // and let the timeout refuse it.
-        Ok(0) | Err(_) => std::future::pending().await,
-        Ok(_) => matches!(line.trim().to_lowercase().as_str(), "yes" | "y"),
-    }
-}
-
-#[derive(Deserialize)]
-struct Decision {
-    id: String,
-    approve: bool,
-}
-
-/// The window answering. Served from this program's own page, so a page
-/// elsewhere cannot reach it.
-async fn decide(State(w): State<W>, Json(d): Json<Decision>) -> R {
-    let mut slot = w.pending.lock().await;
-    let Some(p) = slot.as_ref() else {
-        return Err(bad("there is nothing waiting"));
-    };
-    if p.id.to_string() != d.id {
-        return Err(bad("that is not the request this wallet is asking about"));
-    }
-    let p = slot.take().expect("just checked");
-    let _ = p.decide.send(d.approve);
-    Ok(Json(json!({ "ok": true })))
-}
-
-// ---------------------------------------------------------------- cors
-
-/// Allow exactly the origins above, and only the methods the wallet uses. The
-/// window's own endpoints are same-origin, so they need none of this.
-async fn cors(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+/// A request with no Origin is the window, or a local tool: allowed. A request
+/// carrying an origin may reach the two public paths if that origin is on the
+/// list, and nothing else at all — not unlocking, not approving, not setting up.
+async fn guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path().to_string();
     let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let allowed = origin.as_deref().map(|o| ALLOWED_ORIGINS.contains(&o)).unwrap_or(false);
+    let public = PUBLIC_PATHS.contains(&path.as_str());
+
+    let Some(origin) = origin else { return next.run(req).await };
+    let allowed = ALLOWED_ORIGINS.contains(&origin.as_str());
 
     if req.method() == Method::OPTIONS {
         let mut r = StatusCode::NO_CONTENT.into_response();
-        if let (true, Some(o)) = (allowed, origin.as_deref()) {
-            add_cors(&mut r, o);
+        if allowed && public {
+            add_cors(&mut r, &origin);
         }
         return r;
     }
-    let mut r = next.run(req).await;
-    if let (true, Some(o)) = (allowed, origin.as_deref()) {
-        add_cors(&mut r, o);
+    if !allowed || !public {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "a web page may not do that; use the wallet's own window" })),
+        )
+            .into_response();
     }
+    let mut r = next.run(req).await;
+    add_cors(&mut r, &origin);
     r
 }
 
@@ -260,21 +307,25 @@ fn add_cors(r: &mut Response, origin: &str) {
     h.insert(header::VARY, HeaderValue::from_static("origin"));
 }
 
-pub fn router(sk: SecretKey) -> Router {
-    let address = sk.address();
-    let state_: W = Arc::new(Inner { sk, address, pending: Mutex::new(None), next_id: AtomicU64::new(1) });
+pub fn router(app: Arc<App>) -> Router {
+    let s: S = Arc::new(Service { app, pending: Mutex::new(None), next_id: AtomicU64::new(1) });
     Router::new()
         .route("/", get(ui))
         .route("/wallet.js", get(ui_js))
-        .route("/v1/hello", get(hello))
-        .route("/v1/state", get(state))
+        .route("/v1/app", get(app_state))
+        .route("/v1/create", post(create))
+        .route("/v1/import", post(import))
+        .route("/v1/written-down", post(written_down))
+        .route("/v1/unlock", post(unlock))
+        .route("/v1/lock", post(lock))
         .route("/v1/decide", post(decide))
+        .route("/v1/hello", get(hello))
         .route("/v1/sign-transfer", post(sign_transfer))
-        .layer(axum::middleware::from_fn(cors))
-        .with_state(state_)
+        .layer(axum::middleware::from_fn(guard))
+        .with_state(s)
 }
 
-pub async fn serve(addr: SocketAddr, sk: SecretKey) -> std::io::Result<()> {
+pub async fn serve(addr: SocketAddr, app: Arc<App>) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, router(sk)).await
+    axum::serve(listener, router(app)).await
 }

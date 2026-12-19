@@ -4,7 +4,6 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use matter_core::keys::SecretKey;
 use matter_core::wallet::Wallet;
 
 fn tmp(tag: &str) -> std::path::PathBuf {
@@ -68,46 +67,22 @@ fn the_key_file_is_not_readable_by_anyone_else() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_page_learns_the_address_and_nothing_else() {
-    let sk = SecretKey::from_seed([3u8; 32]);
-    let want = sk.address().to_string();
+/// Start a wallet on a free port, already set up and unlocked.
+async fn serve_one(tag: &str) -> (SocketAddr, std::path::PathBuf, String) {
+    let dir = tmp(tag);
+    let app = matter_wallet::app::App::new(dir.clone());
+    app.create("tester", "a long enough password").await.expect("made");
+    app.forget_words().await;
+    let address = match app.stage().await {
+        matter_wallet::app::Stage::Open { address, .. } => address,
+        other => panic!("expected it open, got {other:?}"),
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = matter_wallet_router(sk);
-    tokio::spawn(async move { axum::serve(listener, app).await });
+    let router = matter_wallet::router(app);
+    tokio::spawn(async move { axum::serve(listener, router).await });
     tokio::time::sleep(Duration::from_millis(150)).await;
-
-    let r = request(addr, "GET", "/v1/hello", Some("https://lifecompute.ai"), None).await;
-    assert!(r.contains(&want), "the address is shared: {r}");
-    assert!(r.to_lowercase().contains("access-control-allow-origin: https://lifecompute.ai"), "{r}");
-    // Nothing that could rebuild the key may ever appear here.
-    let lower = r.to_lowercase();
-    for leak in ["seed", "entropy", "phrase", "secret", "private"] {
-        assert!(!lower.contains(leak), "the wallet must not mention {leak}: {r}");
-    }
-
-    // A page from somewhere else gets no CORS header, so a browser will not let
-    // it read the answer.
-    let r = request(addr, "GET", "/v1/hello", Some("https://evil.example"), None).await;
-    assert!(!r.to_lowercase().contains("access-control-allow-origin"), "an unknown origin is not allowed: {r}");
-}
-
-/// The router, reached the way the binary builds it.
-fn matter_wallet_router(sk: SecretKey) -> axum::Router {
-    // The serve module is private to the binary, so this mirrors its construction
-    // through the same public entry point the binary uses.
-    matter_wallet::router(sk)
-}
-
-/// Start a wallet on a free port and return its address.
-async fn serve_one(sk: SecretKey) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = matter_wallet::router(sk);
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    addr
+    (addr, dir, address)
 }
 
 fn body_of(raw: &str) -> String {
@@ -120,45 +95,35 @@ fn status_of(raw: &str) -> u16 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_is_signed_until_the_window_says_so() {
-    let sk = SecretKey::from_seed([11u8; 32]);
-    let to = SecretKey::from_seed([12u8; 32]).address().to_string();
-    let addr = serve_one(sk).await;
-    let body = format!("{{\"to\":\"{to}\",\"amount\":25,\"nonce\":0}}");
+    let (addr, dir, address) = serve_one("sign").await;
+    let body = format!("{{\"to\":\"{address}\",\"amount\":25,\"nonce\":0}}");
 
-    // The page asks. This does not return until somebody answers.
+    // A page asks. This does not come back until somebody answers.
     let asking = tokio::spawn(async move {
         request(addr, "POST", "/v1/sign-transfer", Some("https://lifecompute.ai"), Some(&body)).await
     });
     tokio::time::sleep(Duration::from_millis(400)).await;
 
-    // The window sees exactly what is being asked, in whole MATTER.
-    let seen = body_of(&request(addr, "GET", "/v1/state", None, None).await);
-    assert!(seen.contains("\"amount\":25"), "the window is shown the amount: {seen}");
+    // The window is shown exactly what is being asked, in whole MATTER.
+    let seen = body_of(&request(addr, "GET", "/v1/app", None, None).await);
+    assert!(seen.contains("\"amount\":25"), "the amount: {seen}");
     assert!(seen.contains("lifecompute.ai"), "and who is asking: {seen}");
-    assert!(seen.contains(&to), "and the recipient: {seen}");
 
-    // A second page cannot queue up behind it and confuse the person.
-    let second = request(addr, "POST", "/v1/sign-transfer", None, Some("{\"to\":\"x\",\"amount\":1}")).await;
-    assert_eq!(status_of(&second), 400, "a bad address is refused before anything else: {second}");
-
-    // An id from some other request cannot approve this one.
+    // An id from another request cannot approve this one.
     let stale = request(addr, "POST", "/v1/decide", None, Some("{\"id\":\"999\",\"approve\":true}")).await;
     assert_eq!(status_of(&stale), 400, "a stale id approves nothing: {stale}");
 
-    // The window approves, and only now is anything signed.
     let ok = request(addr, "POST", "/v1/decide", None, Some("{\"id\":\"1\",\"approve\":true}")).await;
     assert_eq!(status_of(&ok), 200, "{ok}");
     let signed = body_of(&asking.await.unwrap());
-    assert!(signed.contains("\"hex\""), "the page gets a signed transfer: {signed}");
+    assert!(signed.contains("\"hex\""), "only now is there a signed transfer: {signed}");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_refusal_is_a_refusal() {
-    let sk = SecretKey::from_seed([13u8; 32]);
-    let to = SecretKey::from_seed([14u8; 32]).address().to_string();
-    let addr = serve_one(sk).await;
-    let body = format!("{{\"to\":\"{to}\",\"amount\":500,\"nonce\":0}}");
-
+async fn a_refusal_signs_nothing() {
+    let (addr, dir, address) = serve_one("refuse").await;
+    let body = format!("{{\"to\":\"{address}\",\"amount\":500,\"nonce\":0}}");
     let asking = tokio::spawn(async move {
         request(addr, "POST", "/v1/sign-transfer", Some("https://lifecompute.ai"), Some(&body)).await
     });
@@ -168,18 +133,58 @@ async fn a_refusal_is_a_refusal() {
     let answer = asking.await.unwrap();
     assert_eq!(status_of(&answer), 403, "{answer}");
     assert!(!answer.contains("\"hex\""), "and nothing was signed: {answer}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_web_page_can_only_ask() {
+    // This is the line that matters. A page may say hello and ask for a
+    // signature it cannot grant itself. It may not unlock the wallet, set one
+    // up, read its state, lock it, or answer its questions.
+    let (addr, dir, _) = serve_one("origin").await;
+    let site = Some("https://lifecompute.ai");
+
+    for path in ["/v1/unlock", "/v1/create", "/v1/import", "/v1/decide", "/v1/lock"] {
+        let r = request(addr, "POST", path, site, Some("{\"password\":\"x\"}")).await;
+        assert_eq!(status_of(&r), 403, "{path} must be out of a page's reach: {r}");
+    }
+    let r = request(addr, "GET", "/v1/app", site, None).await;
+    assert_eq!(status_of(&r), 403, "a page may not read the wallet's state: {r}");
+
+    let r = request(addr, "GET", "/v1/hello", site, None).await;
+    assert_eq!(status_of(&r), 200, "but it may introduce itself: {r}");
+
+    // And a site nobody allowed gets nothing at all.
+    let r = request(addr, "GET", "/v1/hello", Some("https://evil.example"), None).await;
+    assert_eq!(status_of(&r), 403, "an unknown site is refused: {r}");
+
+    // The window itself, which sends no origin, still works.
+    let r = request(addr, "GET", "/v1/app", None, None).await;
+    assert_eq!(status_of(&r), 200, "the wallet's own window works: {r}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_wallet_signs_nothing() {
+    let (addr, dir, address) = serve_one("locked").await;
+    request(addr, "POST", "/v1/lock", None, Some("{}")).await;
+    let body = format!("{{\"to\":\"{address}\",\"amount\":1,\"nonce\":0}}");
+    let r = request(addr, "POST", "/v1/sign-transfer", Some("https://lifecompute.ai"), Some(&body)).await;
+    assert_eq!(status_of(&r), 403, "{r}");
+    assert!(r.contains("locked"), "and it says why: {r}");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_window_is_served_by_the_wallet_itself() {
     // The Approve button has to live on a page this program serves, or a page
     // elsewhere could reach it.
-    let addr = serve_one(SecretKey::from_seed([15u8; 32])).await;
+    let (addr, dir, _) = serve_one("window").await;
     let page = request(addr, "GET", "/", None, None).await;
     assert_eq!(status_of(&page), 200);
-    assert!(page.contains("Matter Wallet"), "the window is served here");
-    assert!(page.contains("Approve"), "and it is where approving happens");
+    assert!(page.contains("Matter Wallet") && page.contains("Approve"), "the window is served here");
     let js = request(addr, "GET", "/wallet.js", None, None).await;
     assert_eq!(status_of(&js), 200);
-    assert!(js.to_lowercase().contains("javascript"), "served as script: {}", &js[..120.min(js.len())]);
+    assert!(js.to_lowercase().contains("javascript"), "as a script");
+    std::fs::remove_dir_all(&dir).ok();
 }

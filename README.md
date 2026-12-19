@@ -1,17 +1,30 @@
 # MATTER-WALLET
 
-The wallet for [Matter Network](https://github.com/goof313/MATTER-NETWORK). It holds the key,
-signs when you say so, and lets a web dashboard ask without ever seeing it.
+The wallet for [Matter Network](https://github.com/goof313/MATTER-NETWORK). It holds your key,
+signs when you say so, and lets the dashboard ask without ever seeing it.
 
-```
-cargo build --release
-matter-wallet new                  # creates a wallet, prints 24 words
-matter-wallet serve                # opens the wallet on http://127.0.0.1:30335
-```
+## Getting it
 
-Open `http://127.0.0.1:30335` for the wallet window — balance, address, send, and the
-approvals. Then open the dashboard at `lifecompute.ai/matter/dashboard/` and press
-**Connect wallet** to let the site ask this wallet to sign.
+Download the file for your computer from
+[Releases](https://github.com/goof313/MATTER-WALLET/releases), unpack it, and run
+`matter-wallet`. There is nothing to install and no terminal to use: it opens your browser on a
+page it serves itself, and everything happens there.
+
+First run asks for a name and a password, then offers to **make a new wallet** or **import one you
+already have** from its 24 words. After that it opens locked, and the password unlocks it.
+
+Building it yourself, if you would rather: `cargo build --release`.
+
+## Your key is encrypted on disk
+
+What sits on your disk is 32 bytes sealed with a key derived from your password by Argon2id — slow
+and memory-hungry on purpose, because a password is the only thing between a copied file and your
+coins. Without it the file is noise. A stolen laptop is not a stolen wallet.
+
+There is no password reset, and that is deliberate: a reset you could use is a reset a thief could
+use. The 24 words are the way back in.
+
+The wallet locks itself after fifteen minutes untouched, and the key leaves memory when it does.
 
 ## The whole security model
 
@@ -34,9 +47,14 @@ approval a script can click — the Approve button lives on a page this program 
 page doing the asking cannot reach it. If the dashboard is taken over, the worst it can do is make
 your wallet ask a question you will answer no to.
 
-The window is not required. The same question prints in the terminal, and typing `yes` there
-answers it; whichever answers first wins. If nobody answers at all, the request is refused after
-three minutes. A wallet with nobody there does not sign.
+If nobody answers, the request is refused after three minutes. A wallet with nobody there does not
+sign, and neither does a locked one.
+
+**A web page can only ask.** Two endpoints are reachable from a site — who are you, and will you
+sign this — and nothing else is. Unlocking, setting up, reading the wallet's state and answering
+its questions are served to the wallet's own window and refused to every site, so a page cannot try
+passwords against your wallet or press your Approve button. A site that is not on the allow list
+gets nothing at all.
 
 Only one question is ever outstanding. A second page asking while you are deciding is turned away
 rather than queued, so you are never answering two things at once and cannot approve the wrong one.
@@ -74,17 +92,19 @@ matter-wallet send matter1... 5 --nonce 0
 
 The nonce has to match the account's next one, which any node will tell you at `/v1/account/<address>`.
 
-## Commands
+## Options
+
+You never need one. They exist anyway.
 
 | | |
 |---|---|
-| `matter-wallet new` | Create a wallet and print its 24 words |
-| `matter-wallet restore` | Rebuild one from those words |
-| `matter-wallet address` | Print the address |
-| `matter-wallet serve` | Let the dashboard ask this wallet to sign |
-| `matter-wallet send <to> <amount> --nonce N` | Sign a transfer from the command line |
+| `--dir PATH` | Keep the wallet somewhere else |
+| `--port N` | Serve the window on another port (default 30335) |
+| `--no-open` | Do not open a browser |
+| `--forgot-password` | What to do about it (the 24 words) |
 
-`--dir PATH` puts the wallet somewhere other than `~/.matter-wallet`.
+The wallet is kept in `%APPDATA%\MatterWallet` on Windows,
+`~/Library/Application Support/MatterWallet` on macOS, and `~/.matter-wallet` on Linux.
 
 ## Not launched
 

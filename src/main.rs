@@ -1,145 +1,120 @@
-//! matter-wallet — holds a Matter Network key and signs with it, when told to.
+//! Matter Wallet.
 //!
-//!   matter-wallet new            make a wallet and print its 24 words
-//!   matter-wallet restore        rebuild one from those words
-//!   matter-wallet address        print the address
-//!   matter-wallet serve          let a dashboard ask this wallet to sign
-//!   matter-wallet send <to> <n>  sign a transfer from the command line
+//! Double-click it. It opens your browser on a page it serves itself, and
+//! everything happens there: making a wallet, importing one, unlocking it, and
+//! approving anything that asks to be signed.
 //!
-//! The wallet does not speak to the network. It signs; a node relays. Keeping
-//! those apart means a wallet never needs a node's database, and a node never
-//! needs a wallet's key.
+//! It is a local program with a web page for a face, not a website. Nothing it
+//! shows comes from anywhere but this machine, and the key never leaves it.
+//!
+//! There are command-line options, but you never need one.
 
-use matter_wallet::{serve, store};
+// No console window when it is double-clicked on Windows. Anyone who wants the
+// messages can run it from a terminal, where they still appear.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use matter_core::codec::Canonical;
-use matter_core::hash::hex;
-use matter_core::keys::Address;
-use matter_core::wallet::Wallet;
-use matter_core::{params, Tx, TxBody, TxKind};
+use matter_wallet::app::App;
+use matter_wallet::{serve, vault};
 
-fn dir_from(args: &[String]) -> PathBuf {
-    args.iter()
-        .position(|a| a == "--dir")
-        .and_then(|i| args.get(i + 1))
-        .map(PathBuf::from)
-        .unwrap_or_else(store::default_dir)
+const DEFAULT_PORT: u16 = 30335;
+
+fn default_dir() -> PathBuf {
+    // Where the platform expects an app to keep things, so backups and sync
+    // tools find it where they look.
+    if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("MatterWallet")
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Library/Application Support/MatterWallet")
+    } else {
+        std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join(".matter-wallet")
+    }
+}
+
+/// Open the page the way the platform opens anything.
+fn open_browser(url: &str) {
+    let r = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else if cfg!(windows) {
+        std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if r.is_err() {
+        println!("Open this in your browser: {url}");
+    }
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
-fn new_wallet(dir: &std::path::Path) -> Result<(), String> {
-    if store::key_path(dir).exists() {
-        return Err(format!(
-            "{} already holds a wallet. Move it aside first if you mean to replace it.",
-            store::key_path(dir).display()
-        ));
-    }
-    let w = Wallet::create().map_err(|e| e.to_string())?;
-    store::save(dir, &w)?;
-    println!("Wallet created in {}", dir.display());
-    println!("Address  {}", w.address());
-    store::show_phrase(&w);
-    Ok(())
-}
-
-fn restore(dir: &std::path::Path) -> Result<(), String> {
-    if store::key_path(dir).exists() {
-        return Err(format!(
-            "{} already holds a wallet. Move it aside first if you mean to replace it.",
-            store::key_path(dir).display()
-        ));
-    }
-    // Read the words from a prompt, never from the command line: a shell keeps
-    // a history, and a recovery phrase does not belong in it.
-    println!("Type or paste your 24 recovery words, then press Enter:");
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).map_err(|e| format!("could not read the phrase: {e}"))?;
-    let w = Wallet::from_phrase(&line).map_err(|e| e.to_string())?;
-    store::save(dir, &w)?;
-    println!("Wallet restored.");
-    println!("Address  {}", w.address());
-    println!("\nIts balance is whatever the chain says it is: point a node at the network and let it sync.");
-    Ok(())
-}
-
-fn send(dir: &std::path::Path, to: &str, amount: &str, nonce: u64, fee: u64) -> Result<(), String> {
-    let sk = store::secret_key(dir)?;
-    let to = Address::parse(to).map_err(|_| "the recipient is not a matter1 address".to_string())?;
-    let whole: u64 = amount.parse().map_err(|_| format!("the amount should be whole MATTER, got {amount}"))?;
-    let quanta = whole
-        .checked_mul(params::QUANTA_PER_MATTER)
-        .ok_or("that amount is larger than every coin that will ever exist")?;
-    let tx = Tx::sign(TxBody { nonce, from: sk.public(), fee, kind: TxKind::Transfer { to, amount: quanta } }, &sk);
-    println!("From    {}", sk.address());
-    println!("To      {to}");
-    println!("Amount  {whole} MATTER   (nonce {nonce}, fee {fee})");
-    println!("Id      {}", hex(&tx.id()));
-    println!("Hex     {}\n", hex(&tx.encode()));
-    println!("Hand it to any node to relay:");
-    println!("  curl -s http://127.0.0.1:30334/v1/tx -H 'content-type: application/json' \\");
-    println!("    -d '{{\"hex\":\"{}\"}}'", hex(&tx.encode()));
-    Ok(())
-}
-
-fn usage() -> ! {
-    eprintln!("usage:");
-    eprintln!("  matter-wallet new                       [--dir PATH]");
-    eprintln!("  matter-wallet restore                   [--dir PATH]");
-    eprintln!("  matter-wallet address                   [--dir PATH]");
-    eprintln!("  matter-wallet serve   [--listen 127.0.0.1:30335] [--dir PATH]");
-    eprintln!("  matter-wallet send <matter1address> <amount> --nonce N [--fee quanta]");
-    std::process::exit(2);
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let dir = dir_from(&args);
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("Matter Wallet {}", env!("CARGO_PKG_VERSION"));
+        println!();
+        println!("Run it with no arguments: it opens your browser and takes it from there.");
+        println!();
+        println!("  --dir PATH        keep the wallet somewhere else");
+        println!("  --port N          serve on another port (default {DEFAULT_PORT})");
+        println!("  --no-open         do not open a browser");
+        println!("  --forgot-password what to do (nothing good; the 24 words are the way back)");
+        return;
+    }
+    if args.iter().any(|a| a == "--forgot-password") {
+        println!("There is no password reset, and that is on purpose: a reset anyone could use");
+        println!("would be a reset a thief could use. The 24 words you wrote down when you made");
+        println!("the wallet are the way back in. Move the old wallet file aside and import them.");
+        println!();
+        println!("The file is at: {}", vault::vault_path(&default_dir()).display());
+        return;
+    }
 
-    let r = match args.first().map(String::as_str) {
-        Some("new") => new_wallet(&dir),
-        Some("restore") => restore(&dir),
-        Some("address") => store::address(&dir).map(|a| println!("{a}")),
-        Some("send") => {
-            let (to, amount) = (args.get(1).cloned(), args.get(2).cloned());
-            match (to, amount, flag(&args, "--nonce").and_then(|n| n.parse().ok())) {
-                (Some(to), Some(amount), Some(nonce)) => {
-                    let fee = flag(&args, "--fee").and_then(|f| f.parse().ok()).unwrap_or(0);
-                    send(&dir, &to, &amount, nonce, fee)
-                }
-                _ => Err("send needs an address, an amount and --nonce N (get it from /v1/account)".into()),
-            }
+    let dir = flag(&args, "--dir").map(PathBuf::from).unwrap_or_else(default_dir);
+    let port: u16 = flag(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT);
+    // Loopback only, and not optional. This program holds a key and approves
+    // signing in its own window; nothing off this machine should be able to
+    // reach it at all.
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+
+    let app = App::new(dir.clone());
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("could not start: {e}");
+            std::process::exit(1);
         }
-        Some("serve") => {
-            let listen = flag(&args, "--listen").unwrap_or_else(|| "127.0.0.1:30335".into());
-            match (listen.parse::<SocketAddr>(), store::secret_key(&dir)) {
-                (Err(_), _) => Err(format!("--listen wants host:port, got {listen}")),
-                (_, Err(e)) => Err(e),
-                (Ok(addr), Ok(sk)) => {
-                    if !addr.ip().is_loopback() {
-                        eprintln!("ERROR: refusing to listen on {addr}.");
-                        eprintln!("This wallet holds a key and approves signing at this terminal. It listens on");
-                        eprintln!("loopback only, so nothing off this machine can even ask.");
-                        std::process::exit(1);
-                    }
-                    println!("Wallet  {}", sk.address());
-                    println!("Serving http://{addr}  — open the dashboard and press Connect wallet.");
-                    println!("Every signature is approved here, in this window. The key never leaves it.\n");
-                    let rt = tokio::runtime::Runtime::new().expect("runtime");
-                    rt.block_on(serve::serve(addr, sk)).map_err(|e| format!("cannot listen on {addr}: {e}"))
-                }
-            }
-        }
-        _ => usage(),
     };
 
-    if let Err(e) = r {
-        eprintln!("ERROR: {e}");
-        std::process::exit(1);
-    }
+    rt.block_on(async move {
+        let url = format!("http://{addr}");
+        println!("Matter Wallet");
+        println!("  wallet files: {}", dir.display());
+        println!("  window:       {url}");
+        if vault::exists(&dir) {
+            println!("  this wallet is locked; unlock it in the window");
+        } else {
+            println!("  no wallet here yet; the window will walk you through making one");
+        }
+        if !args.iter().any(|a| a == "--no-open") {
+            // A moment for the listener to come up, so the browser does not
+            // arrive before the door is open.
+            let u = url.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                open_browser(&u);
+            });
+        }
+        if let Err(e) = serve::serve(addr, app).await {
+            eprintln!("could not listen on {addr}: {e}");
+            eprintln!("another copy of the wallet may already be running — try its window at {url}");
+            std::process::exit(1);
+        }
+    });
 }
