@@ -99,3 +99,87 @@ fn matter_wallet_router(sk: SecretKey) -> axum::Router {
     // through the same public entry point the binary uses.
     matter_wallet::router(sk)
 }
+
+/// Start a wallet on a free port and return its address.
+async fn serve_one(sk: SecretKey) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = matter_wallet::router(sk);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    addr
+}
+
+fn body_of(raw: &str) -> String {
+    raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+}
+
+fn status_of(raw: &str) -> u16 {
+    raw.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_signed_until_the_window_says_so() {
+    let sk = SecretKey::from_seed([11u8; 32]);
+    let to = SecretKey::from_seed([12u8; 32]).address().to_string();
+    let addr = serve_one(sk).await;
+    let body = format!("{{\"to\":\"{to}\",\"amount\":25,\"nonce\":0}}");
+
+    // The page asks. This does not return until somebody answers.
+    let asking = tokio::spawn(async move {
+        request(addr, "POST", "/v1/sign-transfer", Some("https://lifecompute.ai"), Some(&body)).await
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    // The window sees exactly what is being asked, in whole MATTER.
+    let seen = body_of(&request(addr, "GET", "/v1/state", None, None).await);
+    assert!(seen.contains("\"amount\":25"), "the window is shown the amount: {seen}");
+    assert!(seen.contains("lifecompute.ai"), "and who is asking: {seen}");
+    assert!(seen.contains(&to), "and the recipient: {seen}");
+
+    // A second page cannot queue up behind it and confuse the person.
+    let second = request(addr, "POST", "/v1/sign-transfer", None, Some("{\"to\":\"x\",\"amount\":1}")).await;
+    assert_eq!(status_of(&second), 400, "a bad address is refused before anything else: {second}");
+
+    // An id from some other request cannot approve this one.
+    let stale = request(addr, "POST", "/v1/decide", None, Some("{\"id\":\"999\",\"approve\":true}")).await;
+    assert_eq!(status_of(&stale), 400, "a stale id approves nothing: {stale}");
+
+    // The window approves, and only now is anything signed.
+    let ok = request(addr, "POST", "/v1/decide", None, Some("{\"id\":\"1\",\"approve\":true}")).await;
+    assert_eq!(status_of(&ok), 200, "{ok}");
+    let signed = body_of(&asking.await.unwrap());
+    assert!(signed.contains("\"hex\""), "the page gets a signed transfer: {signed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_is_a_refusal() {
+    let sk = SecretKey::from_seed([13u8; 32]);
+    let to = SecretKey::from_seed([14u8; 32]).address().to_string();
+    let addr = serve_one(sk).await;
+    let body = format!("{{\"to\":\"{to}\",\"amount\":500,\"nonce\":0}}");
+
+    let asking = tokio::spawn(async move {
+        request(addr, "POST", "/v1/sign-transfer", Some("https://lifecompute.ai"), Some(&body)).await
+    });
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    request(addr, "POST", "/v1/decide", None, Some("{\"id\":\"1\",\"approve\":false}")).await;
+
+    let answer = asking.await.unwrap();
+    assert_eq!(status_of(&answer), 403, "{answer}");
+    assert!(!answer.contains("\"hex\""), "and nothing was signed: {answer}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_window_is_served_by_the_wallet_itself() {
+    // The Approve button has to live on a page this program serves, or a page
+    // elsewhere could reach it.
+    let addr = serve_one(SecretKey::from_seed([15u8; 32])).await;
+    let page = request(addr, "GET", "/", None, None).await;
+    assert_eq!(status_of(&page), 200);
+    assert!(page.contains("Matter Wallet"), "the window is served here");
+    assert!(page.contains("Approve"), "and it is where approving happens");
+    let js = request(addr, "GET", "/wallet.js", None, None).await;
+    assert_eq!(status_of(&js), 200);
+    assert!(js.to_lowercase().contains("javascript"), "served as script: {}", &js[..120.min(js.len())]);
+}

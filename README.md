@@ -6,10 +6,12 @@ signs when you say so, and lets a web dashboard ask without ever seeing it.
 ```
 cargo build --release
 matter-wallet new                  # creates a wallet, prints 24 words
-matter-wallet serve                # lets the dashboard ask this wallet to sign
+matter-wallet serve                # opens the wallet on http://127.0.0.1:30335
 ```
 
-Then open the dashboard at `lifecompute.ai/matter/dashboard/` and press **Connect wallet**.
+Open `http://127.0.0.1:30335` for the wallet window — balance, address, send, and the
+approvals. Then open the dashboard at `lifecompute.ai/matter/dashboard/` and press
+**Connect wallet** to let the site ask this wallet to sign.
 
 ## The whole security model
 
@@ -18,22 +20,26 @@ Then open the dashboard at `lifecompute.ai/matter/dashboard/` and press **Connec
 A web page cannot be trusted with a key, and it does not need to be. The dashboard can reach this
 wallet — it runs on your machine, on loopback — and it can learn your address and ask for a
 signature. It can never read the key, and it can never obtain a signature on its own. Every request
-stops at the terminal running `matter-wallet serve`, prints what it would do in plain words, and
-waits for you to type `yes`:
+becomes a question in the wallet's own window:
 
-```
-─── a page is asking this wallet to sign ───
-  Send 5 MATTER
-  to    matter1cws0r15g89cqrr1hp9j0syfb8zfn8g24dz8fxqsfbsr8wh4d7e6dhzcczg
-  fee   0 quanta, nonce 0
-
-  Type  yes  to sign, anything else to refuse.
-```
+> **Approve this?**
+> **Send** 25 MATTER
+> **To** matter17akcq98fky38agv64tpe45g6z6zbhc6nkyvbwhw48y0z49dx5qyykwg6ew
+> **Asked by** https://lifecompute.ai
+>
+> [ Approve and sign ]  [ Refuse ]
 
 That is deliberately boring. There is no pairing secret to leak, no session token to steal, and no
-approval that a script can click. If a page is taken over, the worst it can do is make your wallet
-ask a question you will answer no to. And if nobody is watching — stdin closed, no terminal — the
-answer is no: a wallet with nobody at the keyboard does not sign.
+approval a script can click — the Approve button lives on a page this program serves itself, so the
+page doing the asking cannot reach it. If the dashboard is taken over, the worst it can do is make
+your wallet ask a question you will answer no to.
+
+The window is not required. The same question prints in the terminal, and typing `yes` there
+answers it; whichever answers first wins. If nobody answers at all, the request is refused after
+three minutes. A wallet with nobody there does not sign.
+
+Only one question is ever outstanding. A second page asking while you are deciding is turned away
+rather than queued, so you are never answering two things at once and cannot approve the wrong one.
 
 Two smaller guards sit in front of that one. The service listens on loopback only and refuses to
 start on any other address, so nothing off your machine can even ask. And it answers CORS only for
