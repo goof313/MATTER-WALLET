@@ -24,24 +24,39 @@ jobs:
             target: x86_64-pc-windows-msvc
             name: matter-wallet-windows-x86_64
             bin: matter-wallet.exe
+          # One Mac build, not two. An Apple Silicon runner can compile for
+          # Intel as well, and lipo joins the two into a single file that runs
+          # on either — which is also the only honest way to serve Intel Macs,
+          # since Rosetta translates Intel to Apple Silicon and not the reverse.
+          # Intel-only runners are scarce and a job can sit queued for hours.
           - os: macos-latest
             target: aarch64-apple-darwin
-            name: matter-wallet-macos-apple-silicon
+            name: matter-wallet-macos
             bin: matter-wallet
-          - os: macos-13
-            target: x86_64-apple-darwin
-            name: matter-wallet-macos-intel
-            bin: matter-wallet
+            universal: true
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.target }}" }
       - uses: Swatinem/rust-cache@v2
+
       - run: cargo build --release --target ${{ matrix.target }}
 
-      # It must start, serve its own window, and stop. A wallet that does not
-      # open is worse than no release at all.
+      - name: build for Intel Macs too, and join them
+        if: matrix.universal
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          lipo -create -output target/${{ matrix.target }}/release/${{ matrix.bin }}-universal \
+            target/aarch64-apple-darwin/release/${{ matrix.bin }} \
+            target/x86_64-apple-darwin/release/${{ matrix.bin }}
+          mv target/${{ matrix.target }}/release/${{ matrix.bin }}-universal \
+             target/${{ matrix.target }}/release/${{ matrix.bin }}
+          lipo -info target/${{ matrix.target }}/release/${{ matrix.bin }}
+
+      # It must start, serve its own window, and refuse a page trying to unlock
+      # it. A wallet that does not open is worse than no release at all.
       - name: it runs
         shell: bash
         run: |
@@ -52,6 +67,9 @@ jobs:
           sleep 4
           curl -sf http://127.0.0.1:30399/v1/app | grep -q '"stage":"setup"'
           curl -sf http://127.0.0.1:30399/ | grep -q "Matter Wallet"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://lifecompute.ai' \
+            -X POST -H 'content-type: application/json' -d '{"password":"x"}' \
+            http://127.0.0.1:30399/v1/unlock)" = "403"
           kill $PID
 
       - name: package
@@ -66,7 +84,7 @@ jobs:
           else
             tar czf ../${{ matrix.name }}.tar.gz ./*
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.name }}
           path: |
@@ -78,7 +96,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with: { path: out, merge-multiple: true }
       - name: checksums
         run: cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
@@ -91,6 +109,8 @@ jobs:
             Download the file for your computer, unpack it, and run `matter-wallet`.
             It opens your browser and takes it from there: name the wallet, choose a
             password, then make a new wallet or import one from its 24 words.
+
+            The Mac download is one file that runs on both Apple Silicon and Intel.
 
             Check what you downloaded against `SHA256SUMS.txt` before running it.
 
