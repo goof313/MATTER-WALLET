@@ -24,24 +24,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             name: matter-wallet-windows-x86_64
             bin: matter-wallet.exe
-          # One Mac build, not two. An Apple Silicon runner can compile for
-          # Intel as well, and lipo joins the two into a single file that runs
-          # on either — which is also the only honest way to serve Intel Macs,
-          # since Rosetta translates Intel to Apple Silicon and not the reverse.
-          # Intel-only runners are scarce and a job can sit queued for hours.
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            name: matter-wallet-macos
-            bin: matter-wallet
-            universal: true
-            # Best-effort. Apple Silicon runners are capacity-constrained and a
-            # job there can be cancelled out from under us after a quarter of
-            # an hour. That is not a reason to withhold the Windows and Linux
-            # builds from everyone else, so a Mac failure does not stop the
-            # release — it just means that release has no Mac file.
-            optional: true
+          # No Mac here. Apple Silicon runners kept being cancelled at fifteen
+          # minutes, and a cancelled job skips everything downstream whatever
+          # continue-on-error says — so three releases in a row published
+          # nothing while Windows and Linux sat finished and waiting.
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional == true }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -49,18 +36,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - run: cargo build --release --target ${{ matrix.target }}
-
-      - name: build for Intel Macs too, and join them
-        if: matrix.universal
-        run: |
-          rustup target add x86_64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
-          lipo -create -output target/${{ matrix.target }}/release/${{ matrix.bin }}-universal \
-            target/aarch64-apple-darwin/release/${{ matrix.bin }} \
-            target/x86_64-apple-darwin/release/${{ matrix.bin }}
-          mv target/${{ matrix.target }}/release/${{ matrix.bin }}-universal \
-             target/${{ matrix.target }}/release/${{ matrix.bin }}
-          lipo -info target/${{ matrix.target }}/release/${{ matrix.bin }}
 
       # It must start, serve its own window, and refuse a page trying to unlock
       # it. A wallet that does not open is worse than no release at all.
@@ -110,6 +85,10 @@ jobs:
 
   publish:
     needs: build
+    # Publish whatever built. A job that is cancelled — which is what an Apple
+    # Silicon runner keeps doing — would otherwise skip this step and the
+    # release would contain nothing at all, which is what happened three times.
+    if: always()
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
@@ -122,7 +101,7 @@ jobs:
           cat SHA256SUMS.txt
           # Never publish a release with nothing in it.
           test -n "$(ls matter-wallet-* 2>/dev/null)" || { echo "no builds to publish"; exit 1; }
-          ls matter-wallet-macos.tar.gz >/dev/null 2>&1 || echo "NOTE: no Mac build in this release"
+          echo "in this release:"; ls matter-wallet-*
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.version || github.ref_name }}
@@ -133,7 +112,8 @@ jobs:
             It opens your browser and takes it from there: name the wallet, choose a
             password, then make a new wallet or import one from its 24 words.
 
-            The Mac download is one file that runs on both Apple Silicon and Intel.
+            Mac builds are not in this release. Build from source meanwhile:
+            `cargo build --release`.
 
             Check what you downloaded against `SHA256SUMS.txt` before running it.
 
