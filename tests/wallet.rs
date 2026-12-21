@@ -22,7 +22,7 @@ fn tmp(tag: &str) -> std::path::PathBuf {
 async fn request(addr: SocketAddr, method: &str, path: &str, origin: Option<&str>, body: Option<&str>) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut sock = tokio::net::TcpStream::connect(addr).await.expect("connect");
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
     if let Some(o) = origin {
         req.push_str(&format!("Origin: {o}\r\n"));
     }
@@ -133,6 +133,31 @@ async fn a_refusal_signs_nothing() {
     let answer = asking.await.unwrap();
     assert_eq!(status_of(&answer), 403, "{answer}");
     assert!(!answer.contains("\"hex\""), "and nothing was signed: {answer}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_window_may_do_everything_from_its_own_origin() {
+    // The bug this guards: a browser sends an Origin header on a same-origin
+    // POST too, so the wallet's own window was being refused by its own guard
+    // and nobody could create a wallet at all. The tests missed it because they
+    // sent no Origin, which is not what a browser does.
+    let dir = tmp("ownorigin");
+    let app = matter_wallet::app::App::new(dir.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, matter_wallet::router(app)).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let own = format!("http://{addr}");
+    let body = "{\"username\":\"goof313\",\"password\":\"four words make plenty\"}";
+    let r = request(addr, "POST", "/v1/create", Some(&own), Some(body)).await;
+    assert_eq!(status_of(&r), 200, "the window must be able to make a wallet: {r}");
+    assert!(r.contains("\"words\""), "and get the words back: {r}");
+
+    // A page served from somewhere else on this machine is not the window.
+    let r = request(addr, "POST", "/v1/unlock", Some("http://127.0.0.1:9999"), Some("{\"password\":\"x\"}")).await;
+    assert_eq!(status_of(&r), 403, "another local page is still a page: {r}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

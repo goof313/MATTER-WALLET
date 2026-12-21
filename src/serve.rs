@@ -265,17 +265,32 @@ async fn sign_transfer(State(s): State<S>, headers: axum::http::HeaderMap, Json(
 
 // ---------------------------------------------------------------- origins
 
-/// Decide what a request from elsewhere may touch.
+/// Is this request the wallet's own window?
 ///
-/// A request with no Origin is the window, or a local tool: allowed. A request
-/// carrying an origin may reach the two public paths if that origin is on the
-/// list, and nothing else at all — not unlocking, not approving, not setting up.
+/// A browser sends an Origin header on a same-origin POST as well as a
+/// cross-origin one, so "has an Origin" does not mean "comes from a website".
+/// The window is recognised by its origin matching the address it was served
+/// from — which is what makes it the window and not a page pretending to be.
+fn is_own_window(origin: &str, host: Option<&str>) -> bool {
+    host.is_some_and(|h| origin == format!("http://{h}") || origin == format!("https://{h}"))
+}
+
+/// Decide what a request may touch.
+///
+/// The wallet's own window may do anything. A request with no Origin is a local
+/// tool, and may too. Any other site may reach the two public paths if it is on
+/// the list, and nothing else at all — not unlocking, not approving, not
+/// setting up.
 async fn guard(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let path = req.uri().path().to_string();
     let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let public = PUBLIC_PATHS.contains(&path.as_str());
 
     let Some(origin) = origin else { return next.run(req).await };
+    if is_own_window(&origin, host.as_deref()) {
+        return next.run(req).await;
+    }
     let allowed = ALLOWED_ORIGINS.contains(&origin.as_str());
 
     if req.method() == Method::OPTIONS {
