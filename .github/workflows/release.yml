@@ -34,7 +34,14 @@ jobs:
             name: matter-wallet-macos
             bin: matter-wallet
             universal: true
+            # Best-effort. Apple Silicon runners are capacity-constrained and a
+            # job there can be cancelled out from under us after a quarter of
+            # an hour. That is not a reason to withhold the Windows and Linux
+            # builds from everyone else, so a Mac failure does not stop the
+            # release — it just means that release has no Mac file.
+            optional: true
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional == true }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -108,8 +115,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v6
         with: { path: out, merge-multiple: true }
-      - name: checksums
-        run: cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: checksums, and say what is actually here
+        run: |
+          cd out
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          # Never publish a release with nothing in it.
+          test -n "$(ls matter-wallet-* 2>/dev/null)" || { echo "no builds to publish"; exit 1; }
+          ls matter-wallet-macos.tar.gz >/dev/null 2>&1 || echo "NOTE: no Mac build in this release"
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.version || github.ref_name }}
