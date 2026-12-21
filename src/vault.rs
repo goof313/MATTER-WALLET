@@ -85,12 +85,12 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }
 
+/// Salt and nonce from the system's own randomness: `getrandom` on Linux,
+/// `getentropy` on macOS, `BCryptGenRandom` on Windows. Opening /dev/urandom by
+/// hand works on two of those and fails on the third.
 fn random(n: usize) -> Result<Vec<u8>, VaultErr> {
-    use std::io::Read;
     let mut b = vec![0u8; n];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| VaultErr::Io(format!("no system randomness: {e}")))?;
+    getrandom::fill(&mut b).map_err(|e| VaultErr::Io(format!("no system randomness: {e}")))?;
     Ok(b)
 }
 

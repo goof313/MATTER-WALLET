@@ -70,6 +70,16 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://lifecompute.ai' \
             -X POST -H 'content-type: application/json' -d '{"password":"x"}' \
             http://127.0.0.1:30399/v1/unlock)" = "403"
+          # Actually make a wallet, through the window, exactly as a person
+          # would. The previous smoke test only asked whether the app was up,
+          # so a build that could not create a wallet at all still shipped.
+          ORIGIN="http://127.0.0.1:30399"
+          OUT=$(curl -s -H "Origin: $ORIGIN" -H 'content-type: application/json' \
+            -d '{"username":"ci","password":"four words make plenty"}' \
+            $ORIGIN/v1/create)
+          echo "$OUT" | grep -q '"words"' || { echo "could not create a wallet: $OUT"; kill $PID; exit 1; }
+          test "$(echo "$OUT" | tr ',' '\n' | grep -c '"')" -ge 24 || { echo "not 24 words: $OUT"; kill $PID; exit 1; }
+          curl -sf $ORIGIN/v1/app | grep -q '"stage":"open"'
           kill $PID
 
       - name: package

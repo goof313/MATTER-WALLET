@@ -213,3 +213,20 @@ async fn the_window_is_served_by_the_wallet_itself() {
     assert!(js.to_lowercase().contains("javascript"), "as a script");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wallet_can_actually_be_made_on_this_machine() {
+    // Guards a portability bug that shipped: the salt and the entropy came
+    // from reading /dev/urandom, which does not exist on Windows, so setup
+    // failed there with "no source of randomness on this machine". This runs
+    // on every platform CI builds.
+    let dir = tmp("randomness");
+    let app = matter_wallet::app::App::new(dir.clone());
+    let words = app.create("tester", "four words make plenty").await.expect("a wallet must be creatable");
+    assert_eq!(words.len(), 24);
+
+    // And it must survive being sealed and reopened.
+    app.lock().await;
+    app.unlock("four words make plenty").await.expect("reopens");
+    std::fs::remove_dir_all(&dir).ok();
+}
