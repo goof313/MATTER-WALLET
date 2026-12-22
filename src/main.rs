@@ -133,19 +133,23 @@ fn main() {
         } else {
             note(&dir, "  no wallet here yet; the window will walk you through making one");
         }
+        // Bind before opening anything. Then the port is already accepting
+        // when the browser is told about it, rather than a moment later and
+        // with luck.
+        let listener = match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => l,
+            Err(e) => {
+                note(&dir, &format!("could not listen on {addr}: {e}"));
+                note(&dir, &format!("another copy may already be running — try its window at {url}"));
+                note(&dir, &format!("or start it on a different port: matter-wallet --port {}", port + 1));
+                std::process::exit(1);
+            }
+        };
         if !args.iter().any(|a| a == "--no-open") {
-            // A moment for the listener to come up, so the browser does not
-            // arrive before the door is open.
-            let u = url.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                open_browser(&u);
-            });
+            open_browser(&url);
         }
-        if let Err(e) = serve::serve(addr, app).await {
-            note(&dir, &format!("could not listen on {addr}: {e}"));
-            note(&dir, &format!("another copy may already be running — try its window at {url}"));
-            note(&dir, &format!("or start it on a different port: matter-wallet --port {}", port + 1));
+        if let Err(e) = serve::serve_on(listener, app).await {
+            note(&dir, &format!("stopped serving: {e}"));
             std::process::exit(1);
         }
         note(&dir, "stopped");

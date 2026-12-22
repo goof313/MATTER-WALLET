@@ -341,6 +341,15 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 pub async fn serve(addr: SocketAddr, app: Arc<App>) -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    serve_on(tokio::net::TcpListener::bind(addr).await?, app).await
+}
+
+/// Serve on a port that is already listening.
+///
+/// The launcher binds first and opens the browser only afterwards, so the
+/// window can never arrive before the door is open. Waiting a fixed moment and
+/// hoping loses that race on a slow start, and the person gets "connection
+/// refused" from a program that is about to work perfectly.
+pub async fn serve_on(listener: tokio::net::TcpListener, app: Arc<App>) -> std::io::Result<()> {
     axum::serve(listener, router(app)).await
 }
