@@ -70,6 +70,19 @@
   .ask dd.big { font-family:var(--display); font-weight:700; font-size:1.7rem; letter-spacing:-.02em; line-height:1.2; }
   .ask dd.mono { font-family:var(--mono); font-size:.8rem; color:var(--ink-2); }
   .cap { font-family:var(--mono); font-size:.64rem; letter-spacing:.05em; color:var(--ink-3); margin-top:16px; line-height:1.7; }
+  .mv { list-style:none; margin:14px 0 0; padding:0; }
+  .mv li { display:flex; justify-content:space-between; align-items:baseline; gap:14px; padding:12px 0;
+           border-bottom:1px solid var(--line); }
+  .mv li:last-child { border-bottom:0; }
+  .mv .what { display:flex; flex-direction:column; gap:3px; min-width:0; }
+  .mv .kind { font-size:.88rem; }
+  .mv .who { font-family:var(--mono); font-size:.68rem; color:var(--ink-3);
+             overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mv .amt { font-family:var(--mono); font-size:.84rem; white-space:nowrap; text-align:right; }
+  .mv .amt span { display:block; font-size:.62rem; color:var(--ink-3); letter-spacing:.08em; }
+  .mv .in { color:#46e0c6; }
+  .mv .out { color:var(--ink-2); }
+  .mv .none, .log .none { color:var(--ink-3); font-family:var(--mono); font-size:.72rem; }
   .log { list-style:none; margin:14px 0 0; padding:0; }
   .log li { display:flex; justify-content:space-between; gap:14px; padding:12px 0;
             border-top:1px solid var(--line); font-size:.9rem; color:var(--ink-2); }
@@ -195,6 +208,12 @@
     </div>
     <p class="cap">The wallet signs; a node relays. Signing here costs nothing and sends nothing — the
       signed transfer is handed to a node afterwards.</p>
+  </section>
+
+  <section class="panel">
+    <p class="eyebrow">Activity</p>
+    <ul class="mv" id="history"><li class="none" id="nohistory">Nothing yet.</li></ul>
+    <p class="cap" id="historynote" hidden>No node reachable, so this cannot be shown.</p>
   </section>
 
   <section class="panel">

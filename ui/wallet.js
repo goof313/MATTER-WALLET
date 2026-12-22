@@ -24,6 +24,7 @@
   let pending = null;
   let signedCount = 0;
   let chain = { balance_matter: null, nonce: null, height: null };
+  let movements = null;
 
   const DEMO = {
     stage: "open",
@@ -66,17 +67,70 @@
     try {
       const c = new AbortController();
       const t = setTimeout(() => c.abort(), 3000);
-      const [a, s] = await Promise.all([
+      const [a, s, h] = await Promise.all([
         fetch(NODE + "/v1/account/" + encodeURIComponent(address), { signal: c.signal }).then(r => r.json()),
         fetch(NODE + "/v1/status", { signal: c.signal }).then(r => r.json()),
+        fetch(NODE + "/v1/history/" + encodeURIComponent(address), { signal: c.signal }).then(r => r.json()),
       ]);
       clearTimeout(t);
       chain = { balance_matter: a.balance_matter, nonce: a.nonce, height: s.height };
+      // Newest first here, though the node serves oldest first: a wallet is read
+      // from the top, and the thing you just did is the thing you want to see.
+      movements = Array.isArray(h.movements) ? h.movements.slice().reverse() : [];
     } catch (e) {
       // No node reachable. The wallet still works; it just cannot show a
       // balance, and saying nothing beats showing a stale one.
       chain = { balance_matter: null, nonce: null, height: null };
+      movements = null;
     }
+  }
+
+  /** Which side of the ledger a movement falls on. */
+  const OUTGOING = new Set(["sent", "spent", "challenge lost"]);
+
+  function paintHistory() {
+    const list = $("history");
+    // Unreachable node and an account that has simply never moved are different
+    // things, and a wallet that conflates them tells its owner nothing.
+    show($("historynote"), movements === null);
+    if (movements === null) {
+      list.replaceChildren();
+      return;
+    }
+    if (movements.length === 0) {
+      const none = document.createElement("li");
+      none.className = "none";
+      none.textContent = "Nothing yet.";
+      list.replaceChildren(none);
+      return;
+    }
+    list.replaceChildren(...movements.map(m => {
+      const out = OUTGOING.has(m.kind);
+      const li = document.createElement("li");
+
+      const what = document.createElement("div");
+      what.className = "what";
+      const kind = document.createElement("span");
+      kind.className = "kind";
+      kind.textContent = m.kind;
+      what.append(kind);
+      if (m.counterparty) {
+        const who = document.createElement("span");
+        who.className = "who";
+        who.textContent = (out ? "to " : "from ") + m.counterparty;
+        what.append(who);
+      }
+
+      const amt = document.createElement("div");
+      amt.className = "amt " + (out ? "out" : "in");
+      amt.append(document.createTextNode((out ? "−" : "+") + m.amount_matter));
+      const at = document.createElement("span");
+      at.textContent = "block " + m.height;
+      amt.append(at);
+
+      li.append(what, amt);
+      return li;
+    }));
   }
 
   function paint(s) {
@@ -89,6 +143,7 @@
     text($("height"), num(chain.height));
     text($("signed"), num(signedCount));
     text($("mode"), demo ? "Example — no wallet running" : (s.username || "On this machine"));
+    paintHistory();
   }
 
   function showPending(p) {
@@ -147,6 +202,15 @@
     demo = true;
     $("mode").classList.add("warn");
     screen("open");
+    // The preview shows what activity looks like, rather than the "no node
+    // reachable" note: in demo mode there is deliberately no node, and saying so
+    // where an example belongs would read as a fault.
+    movements = [
+      { kind: "sent", amount_matter: "5.00000000", height: 2041, counterparty: "matter1qy9x…k3mv" },
+      { kind: "block reward", amount_matter: "10.00000000", height: 2039, counterparty: null },
+      { kind: "task payout", amount_matter: "64.00000000", height: 1980, counterparty: null },
+      { kind: "received", amount_matter: "40.00000000", height: 1902, counterparty: "matter1f4ta…9whs" },
+    ];
     paint(DEMO);
     showPending(DEMO.pending);
     show("nolog", false);
