@@ -15,6 +15,17 @@ already have** from its 24 words. After that it opens locked, and the password u
 
 Building it yourself, if you would rather: `cargo build --release`.
 
+### If nothing opens
+
+The window runs without a console on Windows, so that no black box flashes up
+when you double-click it — which also means a failure at startup has nowhere to
+appear. It writes one instead. Look in the wallet folder for
+**`matter-wallet.log`**; the last lines say what went wrong.
+
+The usual cause is that the port is taken, often by a copy of the wallet that is
+already running. Try `http://127.0.0.1:30335` first, and if that is not it, start
+it on another port with `--port 30336`.
+
 ## Your key is encrypted on disk
 
 What sits on your disk is 32 bytes sealed with a key derived from your password by Argon2id — slow

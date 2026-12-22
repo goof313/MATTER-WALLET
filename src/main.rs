@@ -14,7 +14,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use matter_wallet::app::App;
 use matter_wallet::{serve, vault};
@@ -54,6 +54,35 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// Write a line to the log beside the wallet, and to the console if there is
+/// one.
+///
+/// On Windows this runs without a console so that no black window flashes up
+/// when it is double-clicked — which also means a failure at startup is
+/// invisible, with nothing on screen and nothing to read. The log is what makes
+/// it visible again. It is written before anything that can fail.
+fn note(dir: &Path, line: &str) {
+    println!("{line}");
+    let path = log_path(dir);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn log_path(dir: &Path) -> PathBuf {
+    dir.join("matter-wallet.log")
+}
+
+/// Stamp each run so an old failure is not mistaken for today's.
+fn stamp() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    format!("[run at unix {secs}]")
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -83,24 +112,26 @@ fn main() {
     // reach it at all.
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
 
+    note(&dir, &format!("\n{} matter-wallet {}", stamp(), env!("CARGO_PKG_VERSION")));
+
     let app = App::new(dir.clone());
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("could not start: {e}");
+            note(&dir, &format!("could not start: {e}"));
             std::process::exit(1);
         }
     };
 
     rt.block_on(async move {
         let url = format!("http://{addr}");
-        println!("Matter Wallet");
-        println!("  wallet files: {}", dir.display());
-        println!("  window:       {url}");
+        note(&dir, "Matter Wallet");
+        note(&dir, &format!("  wallet files: {}", dir.display()));
+        note(&dir, &format!("  window:       {url}"));
         if vault::exists(&dir) {
-            println!("  this wallet is locked; unlock it in the window");
+            note(&dir, "  this wallet is locked; unlock it in the window");
         } else {
-            println!("  no wallet here yet; the window will walk you through making one");
+            note(&dir, "  no wallet here yet; the window will walk you through making one");
         }
         if !args.iter().any(|a| a == "--no-open") {
             // A moment for the listener to come up, so the browser does not
@@ -112,9 +143,11 @@ fn main() {
             });
         }
         if let Err(e) = serve::serve(addr, app).await {
-            eprintln!("could not listen on {addr}: {e}");
-            eprintln!("another copy of the wallet may already be running — try its window at {url}");
+            note(&dir, &format!("could not listen on {addr}: {e}"));
+            note(&dir, &format!("another copy may already be running — try its window at {url}"));
+            note(&dir, &format!("or start it on a different port: matter-wallet --port {}", port + 1));
             std::process::exit(1);
         }
+        note(&dir, "stopped");
     });
 }

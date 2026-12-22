@@ -1,7 +1,7 @@
 [package]
 name = "matter-wallet"
 description = "Matter Network wallet: holds the key, signs when you say so, and lets a dashboard ask without ever seeing it."
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/goof313/MATTER-WALLET"
