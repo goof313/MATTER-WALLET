@@ -28,8 +28,19 @@ own window. The page then shows the signed transaction and the command that hand
 node, because a node lets a browser read but not write.
 
 The site's [dashboard](https://lifecompute.ai/matter/dashboard/) connects to the wallet the
-same way. Use Chrome, Edge or Firefox: Safari does not let a secure page talk to a program on
-your own machine.
+same way.
+
+### A second wallet, in the browser
+
+There is also a **web wallet** at **https://lifecompute.ai/matter/web-wallet/**. It makes the key
+in your browser tab from the same 24 words, so it opens the same account as this program: open
+your existing wallet there with its words, or make a new one. Nothing is stored in the browser,
+and closing the tab forgets the key. It signs a transfer and shows you the command that hands it
+to your node. It is the convenient one, not the safest: its code is loaded from the website each
+time, so keep larger amounts in this program, which keeps the key encrypted on your own machine.
+
+Use Chrome, Edge or Firefox for the website pages: Safari does not let a secure page talk to a
+program on your own machine.
 
 ### If nothing opens
 
