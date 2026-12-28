@@ -105,8 +105,8 @@ the dashboard's own origin, which stops a stray page in your browser from trying
 
 A Matter wallet is 32 bytes. Written down, those bytes are 24 words from the standard English list,
 with a checksum so a mistyped word is caught rather than silently opening somebody else's empty
-account. `matter-wallet restore` rebuilds the wallet from them, and asks for them at a prompt rather
-than on the command line, because a shell keeps a history.
+account. The wallet window rebuilds the wallet from them: choose to bring in an existing wallet and
+type the words there. They are never taken on the command line, because a shell keeps a history.
 
 Wrong words get a useful answer, not one generic error:
 
@@ -120,15 +120,20 @@ The key file is written `0600`.
 
 ## It does not touch the network
 
-The wallet signs; a node relays. `matter-wallet send` prints a signed transaction and the one
-command that hands it to a node. Keeping the two apart means a wallet never needs a node's database,
-and a node never needs a wallet's key.
+The wallet signs; a node relays. The wallet never needs a node's database, and a node never needs
+a wallet's key. A transfer is signed in one of two places:
 
-```
-matter-wallet send matter1... 5 --nonce 0
-```
+- In the wallet window's own Send box. That only signs; it does not keep the signed transaction, so
+  it is for checking the wallet works, not for sending.
+- When a page on the Matter website asks. Open **https://lifecompute.ai/matter/wallet/**, press
+  Connect, and ask for a transfer. The question appears in the wallet window with the amount and
+  the address; nothing is signed until you press Approve there. The page then shows the signed
+  transaction and gives you the one command that hands it to your own node. A node new enough to
+  accept sends from the website also gets a **Send to my node** button.
 
-The nonce has to match the account's next one, which any node will tell you at `/v1/account/<address>`.
+The nonce has to match the account's next one. The page fills it in from your node; by hand it is
+at `/v1/account/<address>` on any node. A transfer also has to pay the node's minimum fee (10 quanta
+per byte, 53,280 quanta for a transfer), and the page fills that in too.
 
 ## Options
 
