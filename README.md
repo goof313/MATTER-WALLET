@@ -15,6 +15,22 @@ already have** from its 24 words. After that it opens locked, and the password u
 
 Building it yourself, if you would rather: `cargo build --release`.
 
+## On the Matter website
+
+Matter Network's site has a page for this wallet: **https://lifecompute.ai/matter/wallet/**
+
+The wallet itself still runs on your computer. Its window is served from there
+(`http://127.0.0.1:30335`), and your key never leaves it, so that page is not a copy of the
+wallet. It is a way to use it: it connects to the wallet you have running, shows your address,
+balance and history (the balance and history come from a node, `http://127.0.0.1:30334` by
+default), and asks the wallet to sign a transfer. You still press **Approve** in the wallet's
+own window. The page then shows the signed transaction and the command that hands it to your
+node, because a node lets a browser read but not write.
+
+The site's [dashboard](https://lifecompute.ai/matter/dashboard/) connects to the wallet the
+same way. Use Chrome, Edge or Firefox: Safari does not let a secure page talk to a program on
+your own machine.
+
 ### If nothing opens
 
 The window runs without a console on Windows, so that no black box flashes up
